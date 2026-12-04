@@ -24,58 +24,78 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-// Read and check POSTS.json: an object {"posts": [...]} with 1 to 4
-// entries, each a plain https://x.com/<handle>/status/<digits> address
-// (twitter.com is the same site under its old name), no repeats.
-let raw: string;
-try {
-  raw = readFileSync(join(BOT_DIR, 'POSTS.json'), 'utf8');
-} catch (err) {
-  fail(`cannot read POSTS.json in ${BOT_DIR}: ${(err as Error).message}`);
+// Read POSTS.json as text. A helper that either hands back the file's
+// contents or stops the run with a reason: there is nothing sensible to
+// do with a missing or unreadable list.
+function readPostsFile(): string {
+  try {
+    return readFileSync(join(BOT_DIR, 'POSTS.json'), 'utf8');
+  } catch (err) {
+    fail(`cannot read POSTS.json in ${BOT_DIR}: ${(err as Error).message}`);
+  }
 }
+
+const raw = readPostsFile();
 
 let parsed: unknown;
 try {
-  parsed = JSON.parse(raw!);
+  parsed = JSON.parse(raw);
 } catch (err) {
   fail(`POSTS.json is not valid JSON: ${(err as Error).message}`);
 }
 
-const posts = (parsed as { posts?: unknown }).posts;
+// The top level has to be a plain object holding a "posts" array. A bare
+// array, a bare string, or a missing key are all easy mistakes, so each
+// gets its own message saying what was found instead.
+if (Array.isArray(parsed)) {
+  fail('POSTS.json must be an object like {"posts": [...]}, not a bare array');
+}
+if (typeof parsed !== 'object' || parsed === null) {
+  fail(`POSTS.json must be a JSON object, found ${typeof parsed}`);
+}
+if (!('posts' in parsed)) {
+  fail('POSTS.json is missing the "posts" key');
+}
+const posts = (parsed as { posts: unknown }).posts;
 if (!Array.isArray(posts)) {
-  fail('POSTS.json must be an object with a "posts" array');
+  fail(`POSTS.json "posts" must be an array of URL strings, found ${typeof posts}`);
 }
 if (posts.length < 1 || posts.length > 4) {
   fail(`expected 1 to 4 posts, found ${posts.length}`);
 }
 
+// Every entry must be a plain https://x.com/<handle>/status/<digits>
+// address (twitter.com is the same site under its old name), no repeats.
+// Each failure names the post and its position in the list, so a bad
+// entry can be found without guessing which one broke the run.
 const seen = new Set<string>();
-for (const entry of posts) {
+posts.forEach((entry, index) => {
+  const where = `post ${index + 1}`;
   if (typeof entry !== 'string') {
-    fail(`every post must be a URL string, found ${JSON.stringify(entry)}`);
+    fail(`${where}: expected a URL string, found ${JSON.stringify(entry)}`);
   }
   let url: URL;
   try {
     url = new URL(entry);
   } catch {
-    fail(`not a valid URL: ${entry}`);
+    fail(`${where}: not a valid URL: ${entry}`);
   }
   if (url.protocol !== 'https:') {
-    fail(`post URL must use https: ${entry}`);
+    fail(`${where}: post URL must use https: ${entry}`);
   }
   if (url.hostname !== 'x.com' && url.hostname !== 'twitter.com') {
-    fail(`post URL must be on x.com or twitter.com: ${entry}`);
+    fail(`${where}: post URL must be on x.com or twitter.com: ${entry}`);
   }
   const parts = url.pathname.split('/').filter(Boolean);
-  if (parts.length !== 3 || parts[1] !== 'status' || !/^[0-9]+$/.test(parts[2]!)) {
-    fail(`post URL must look like https://x.com/<handle>/status/<id>: ${entry}`);
+  if (parts.length !== 3 || parts[1] !== 'status' || !/^[0-9]+$/.test(parts[2] ?? '')) {
+    fail(`${where}: post URL must look like https://x.com/<handle>/status/<id>: ${entry}`);
   }
   const canonical = `https://x.com/${parts[0]}/status/${parts[2]}`;
   if (seen.has(canonical)) {
-    fail(`duplicate post in list: ${entry}`);
+    fail(`${where}: duplicate post in list: ${entry}`);
   }
   seen.add(canonical);
-}
+});
 
 // The list checks out: copy it to the output directory.
 mkdirSync(OUTPUT_DIR, { recursive: true });
